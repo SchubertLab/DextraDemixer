@@ -3,7 +3,7 @@ Multi-pMHC deconvolution: one independent `DextraDemixer` per pMHC, plus cross-p
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Dict, List, Tuple
+from typing import TYPE_CHECKING, Dict, List, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -46,7 +46,7 @@ class DextraDemixerMulti(ApMHCDeconvolution):
                               data: Data,
                               pmhc_keys: List[str],
                               pmhc_modality_key: str = "gex",
-                              neg_ctrl_key: str = None,
+                              neg_ctrl_key: Union[str, List[str]] = None,
                               ir_modality_key: str = "airr",
                               ir_clone_key: str = None,
                               size_factor_keys: Union[bool, List[str]] = None,
@@ -58,10 +58,12 @@ class DextraDemixerMulti(ApMHCDeconvolution):
             data: the dextramer counts, as a MuData, an AnnData or a cells x features DataFrame.
                   See `as_counts` for where counts and annotation are read from in each case;
                   `pmhc_modality_key`/`ir_modality_key` are only used for MuData.
-            pmhc_keys: the pMHC count columns to deconvolve. `neg_ctrl_key` is dropped from the
-                       list if present.
+            pmhc_keys: the pMHC count columns to deconvolve. Negative control columns are
+                       dropped from the list if present.
             pmhc_modality_key: the MuData modality holding the counts
-            neg_ctrl_key: (Optional) the negative control count column
+            neg_ctrl_key: (Optional) the negative control count column shared by all pMHCs, or a
+                          list with one negative control column per entry of `pmhc_keys`, in the
+                          same order
             ir_modality_key: the MuData AIRR module key
             ir_clone_key: (Optional) the `obs` column that holds clonotype ids (ints or strings)
             size_factor_keys: (Optional) which pMHC columns to compute size factors from, True for
@@ -74,7 +76,9 @@ class DextraDemixerMulti(ApMHCDeconvolution):
         Raises:
             ValueError: if `pmhc_keys` is empty after removing the negative control.
         """
-        self.pmhc_keys = [k for k in pmhc_keys if k != neg_ctrl_key]
+        neg_ctrl_keys = neg_ctrl_key if isinstance(neg_ctrl_key, list) else [neg_ctrl_key] * len(pmhc_keys)
+        neg_ctrl_by_pmhc = {k: n for k, n in zip(pmhc_keys, neg_ctrl_keys, strict=True) if k not in neg_ctrl_keys}
+        self.pmhc_keys = list(neg_ctrl_by_pmhc.keys())
         if not self.pmhc_keys:
             raise ValueError("`pmhc_keys` is empty after removing `neg_ctrl_key`.")
 
@@ -86,7 +90,7 @@ class DextraDemixerMulti(ApMHCDeconvolution):
         for pmhc_key in self.pmhc_keys:
             demixer = DextraDemixer(**self._demixer_kwargs)
             demixer.preprocess_model_data(data, pmhc_key=pmhc_key, pmhc_modality_key=pmhc_modality_key,
-                                          neg_ctrl_key=neg_ctrl_key, ir_modality_key=ir_modality_key,
+                                          neg_ctrl_key=neg_ctrl_by_pmhc[pmhc_key], ir_modality_key=ir_modality_key,
                                           ir_clone_key=ir_clone_key,
                                           size_factor_keys=size_factor_keys,
                                           outlier_z_score=outlier_z_score)
@@ -112,9 +116,9 @@ class DextraDemixerMulti(ApMHCDeconvolution):
             demixer.fit_svi(progress_bar=progress_bar, **svi_kwargs)
 
     def fit(self, data: Data, *, pmhc_keys: List[str], pmhc_modality_key: str = "gex",
-            neg_ctrl_key: str = None, ir_modality_key: str = "airr", ir_clone_key: str = None,
-            size_factor_keys: Union[bool, List[str]] = None, outlier_z_score: float = 100,
-            **svi_kwargs) -> "DextraDemixerMulti":
+            neg_ctrl_key: Union[str, List[str]] = None, ir_modality_key: str = "airr",
+            ir_clone_key: str = None, size_factor_keys: Union[bool, List[str]] = None,
+            outlier_z_score: float = 100, **svi_kwargs) -> "DextraDemixerMulti":
         """
         `preprocess_model_data` followed by `fit_svi`. The recommended entry point.
 
@@ -122,7 +126,8 @@ class DextraDemixerMulti(ApMHCDeconvolution):
             data: the dextramer counts, as a MuData, an AnnData or a cells x features DataFrame
             pmhc_keys: the pMHC count columns to deconvolve
             pmhc_modality_key: the MuData modality holding the counts
-            neg_ctrl_key: (Optional) the negative control count column
+            neg_ctrl_key: (Optional) the negative control count column, or one per pMHC key,
+                          see `preprocess_model_data`
             ir_modality_key: the MuData AIRR module key
             ir_clone_key: (Optional) the `obs` column that holds clonotype ids
             size_factor_keys: (Optional) which pMHC columns to compute size factors from
