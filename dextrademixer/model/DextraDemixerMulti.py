@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Dict, List, Tuple, Union
 
 import numpy as np
 import pandas as pd
+from joblib import Parallel, delayed
 
 from dextrademixer.model.ApMHCDeconvolution import ApMHCDeconvolution, Data
 from dextrademixer.model.DextraDemixer import DextraDemixer
@@ -96,12 +97,14 @@ class DextraDemixerMulti(ApMHCDeconvolution):
                                           outlier_z_score=outlier_z_score)
             self.demixers[pmhc_key] = demixer
 
-    def fit_svi(self, progress_bar: bool = True, **svi_kwargs) -> None:
+    def fit_svi(self, progress_bar: bool = True, n_jobs: int = 1, **svi_kwargs) -> None:
         """
         Fits every pMHC with SVI, see `DextraDemixer.fit_svi` for the inference settings.
 
         Args:
-            progress_bar: whether to show a progress bar per pMHC, labelled with the pMHC key
+            progress_bar: whether to show a progress bar per pMHC. Ignored when `n_jobs` != 1
+            n_jobs: number of pMHCs fit in parallel, one process each, -1 for all CPUs. A single
+                    fit already uses about 2-3 cores, so n_jobs beyond n_cpus / 2 gains little
             svi_kwargs: passed to `DextraDemixer.fit_svi`, e.g. `maxiter`, `n_inits`, `rng_key`
 
         Raises:
@@ -110,10 +113,10 @@ class DextraDemixerMulti(ApMHCDeconvolution):
         if not self.demixers:
             raise RuntimeError("Model is not initialized. Please call `preprocess_model_data` first.")
 
-        for i, (pmhc_key, demixer) in enumerate(self.demixers.items(), start=1):
-            if progress_bar:
-                print(f"Fitting {i}/{len(self.demixers)}: {pmhc_key}")
-            demixer.fit_svi(progress_bar=progress_bar, **svi_kwargs)
+        progress_bar = progress_bar if n_jobs == 1 else False
+        fitted = Parallel(n_jobs=n_jobs)(delayed(_fit_demixer)(d, progress_bar, svi_kwargs)
+                                         for d in self.demixers.values())
+        self.demixers = dict(zip(self.demixers, fitted))
 
     def fit(self, data: Data, *, pmhc_keys: List[str], pmhc_modality_key: str = "gex",
             neg_ctrl_key: Union[str, List[str]] = None, ir_modality_key: str = "airr",
@@ -132,7 +135,7 @@ class DextraDemixerMulti(ApMHCDeconvolution):
             ir_clone_key: (Optional) the `obs` column that holds clonotype ids
             size_factor_keys: (Optional) which pMHC columns to compute size factors from
             outlier_z_score: see `preprocess_model_data`
-            svi_kwargs: passed to `DextraDemixer.fit_svi`
+            svi_kwargs: passed to `fit_svi`, e.g. `n_jobs`, `maxiter`
 
         Returns:
             self, so that `predict_posterior_class` can be chained onto the call
@@ -236,3 +239,11 @@ class DextraDemixerMulti(ApMHCDeconvolution):
         """
         return pd.concat([d.summary() for d in self.demixers.values()],
                          keys=list(self.demixers), names=["pMHC"])
+
+
+def _fit_demixer(demixer: DextraDemixer, progress_bar: bool, svi_kwargs: dict) -> DextraDemixer:
+    """
+    Fits one `DextraDemixer` and returns it, as in a worker process the fitted copy is not the caller's.
+    """
+    demixer.fit_svi(progress_bar=progress_bar, **svi_kwargs)
+    return demixer
